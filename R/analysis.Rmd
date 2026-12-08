@@ -1,0 +1,1062 @@
+---
+title: "Modelo de Regresión Lineal Múltiple"
+author: "Justhin Chamaidan, Nathalie Gomez, Josue Pibaque, Luis Salas"
+date: "`r Sys.Date()`"
+output:
+  pdf_document:
+    toc: true
+    number_sections: true
+    latex_engine: xelatex
+---
+
+
+
+# 1. Carga de Librerías
+
+```{r configuracion, echo=TRUE, warning=FALSE, message=FALSE}
+
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE
+)
+library(knitr)
+library(ggplot2)
+library(readr)
+library(dplyr)
+library(car)
+library(MASS)
+library(lmtest)
+library(tidyr)
+library(gridExtra)
+```
+
+# 2. Lectura y Preparación de Datos
+
+## 2.1 Importación de la base
+
+```{r lectura-datos}
+# Ruta relativa al directorio R/ al ejecutar Knit.
+base_modelo <- readr::read_csv("../data/base_modelo.csv")
+
+# Visualización inicial
+cat("--- DIMENSIONES DE LA BASE ---\n")
+cat("Filas    :", nrow(base_modelo), "\n")
+cat("Columnas :", ncol(base_modelo), "\n")
+
+cat("\n--- PRIMERAS OBSERVACIONES ---\n")
+head(base_modelo)
+```
+
+## 2.2 Transformación y conversión de variables
+
+```{r preparacion-datos}
+datos_preparados <- base_modelo %>%
+  mutate(
+    # Conversión a factores
+    grupo_edad = as.factor(grupo_edad),
+    sexo       = as.factor(sexo),
+    raza       = as.factor(raza),
+    educacion  = as.factor(educacion),
+
+    # Transformaciones logarítmicas
+    # Nota: se usa +0.001 como constante para evitar log(0). Si ggt o pcr_us
+    # no tienen ceros, se puede usar log() directo sin la constante.
+    log_ggt    = log(ggt + 0.001),
+    log_pcr_us = log(pcr_us + 0.001)
+  )
+
+cat("--- ESTRUCTURA DE LOS DATOS PREPARADOS ---\n")
+str(datos_preparados)
+```
+
+# 3. Protocolo de Datos Faltantes (Atrición)
+
+Se seleccionan las variables candidatas para el modelo. Se excluyen
+`ratio_pobreza` y `edad` continua, de acuerdo con el planteamiento del análisis.
+
+```{r datos-faltantes}
+# Selección de variables candidatas
+vars_candidatas <- c(
+  "colesterol_total",
+  "grupo_edad",
+  "sexo",
+  "raza",
+  "educacion",
+  "imc",
+  "cintura",
+  "sistolica_prom",
+  "diastolica_prom",
+  "pulso_prom",
+  "KCAL_AVG",
+  "SFAT_AVG",
+  "FIBE_AVG",
+  "SUGR_AVG",
+  "acido_urico",
+  "log_ggt",
+  "hba1c",
+  "vitamina_d",
+  "log_pcr_us"
+)
+
+datos_modelo <- datos_preparados[, vars_candidatas]
+
+# Número inicial de observaciones
+n_inicial <- nrow(datos_modelo)
+
+# Eliminación de observaciones con datos faltantes
+datos_limpios <- na.omit(datos_modelo)
+
+# Número final de observaciones
+n_final <- nrow(datos_limpios)
+
+cat("--- REPORTE DE DATOS FALTANTES ---\n")
+cat(
+  "Observaciones iniciales                       :",
+  n_inicial, "\n"
+)
+
+cat(
+  "Observaciones tras na.omit (Modelo Completo) :",
+  n_final, "\n"
+)
+
+cat(
+  "Observaciones eliminadas                      :",
+  n_inicial - n_final, "\n"
+)
+
+cat(
+  "Porcentaje de observaciones eliminadas        :",
+  round((n_inicial - n_final) / n_inicial * 100, 2),
+  "%\n"
+)
+```
+#estadisticas descriptivas
+```{r}
+# ==========================================
+# 1. Definición de variables numéricas
+# ==========================================
+var_num <- c(
+  "colesterol_total", "imc", "cintura", "sistolica_prom", 
+  "diastolica_prom", "pulso_prom", "KCAL_AVG", "SFAT_AVG", 
+  "FIBE_AVG", "SUGR_AVG", "acido_urico", "log_ggt", "hba1c", 
+  "vitamina_d", "log_pcr_us"
+)
+
+# Transformación a formato largo
+datos_largos <- datos_preparados %>%
+  dplyr::select(grupo_edad, dplyr::all_of(var_num)) %>%
+  pivot_longer(
+    cols = -grupo_edad,        
+    names_to = "Variable",
+    values_to = "Valor"
+  )
+
+# ==========================================
+# 2. Bloques de Boxplots Temáticos
+# ==========================================
+
+# Bloque 1: Colesterol, Presión Arterial y Pulso
+ggplot(subset(datos_largos, Variable %in% c("colesterol_total", "sistolica_prom", "diastolica_prom", "pulso_prom")), 
+       aes(x = grupo_edad, y = Valor, fill = grupo_edad)) +
+  geom_boxplot(alpha = 0.7, outlier.size = 0.8, outlier.alpha = 0.5) +
+  facet_wrap(~ Variable, scales = "free_y", ncol = 2) +
+  scale_fill_brewer(palette = "Set2") +
+  theme_minimal() +
+  labs(title = "Bloque 1: Colesterol, Presión Arterial y Pulso", x = "Grupo de Edad", y = "Valor") +
+  theme(legend.position = "none")
+
+# Bloque 2: Composición Corporal y Perfil Metabólico (Corregido 'acido_urico')
+ggplot(subset(datos_largos, Variable %in% c("imc", "cintura", "acido_urico", "hba1c")), 
+       aes(x = grupo_edad, y = Valor, fill = grupo_edad)) +
+  geom_boxplot(alpha = 0.7, outlier.size = 0.8, outlier.alpha = 0.5) +
+  facet_wrap(~ Variable, scales = "free_y", ncol = 2) +
+  scale_fill_brewer(palette = "Set2") +
+  theme_minimal() +
+  labs(title = "Bloque 2: Composición Corporal y Perfil Metabólico", x = "Grupo de Edad", y = "Valor") +
+  theme(legend.position = "none")
+
+# Bloque 3: Consumo Nutricional
+ggplot(subset(datos_largos, Variable %in% c("KCAL_AVG", "SFAT_AVG", "FIBE_AVG", "SUGR_AVG")), 
+       aes(x = grupo_edad, y = Valor, fill = grupo_edad)) +
+  geom_boxplot(alpha = 0.7, outlier.size = 0.8, outlier.alpha = 0.5) +
+  facet_wrap(~ Variable, scales = "free_y", ncol = 2) +
+  scale_fill_brewer(palette = "Set2") +
+  theme_minimal() +
+  labs(title = "Bloque 3: Consumo Nutricional Promedio", x = "Grupo de Edad", y = "Valor") +
+  theme(legend.position = "none")
+
+# Bloque 4: Biomarcadores (Eliminado ratio_pobreza)
+ggplot(subset(datos_largos, Variable %in% c("vitamina_d", "log_pcr_us", "log_ggt")), 
+       aes(x = grupo_edad, y = Valor, fill = grupo_edad)) +
+  geom_boxplot(alpha = 0.7, outlier.size = 0.8, outlier.alpha = 0.5) +
+  facet_wrap(~ Variable, scales = "free_y", ncol = 2) +
+  scale_fill_brewer(palette = "Set2") +
+  theme_minimal() +
+  labs(title = "Bloque 4: Biomarcadores", x = "Grupo de Edad", y = "Valor") +
+  theme(legend.position = "none")
+
+# ==========================================
+# 3. Análisis Descriptivo (Variables Categóricas)
+# ==========================================
+# Frecuencia por Grupo de Edad
+barplot(table(datos_preparados$grupo_edad), col = c("#66c2a5", "#fc8d62", "grey"), main = "Frecuencia por Grupo de Edad")
+
+# Frecuencia por Sexo
+barplot(table(datos_preparados$sexo), col = c("steelblue", "pink"), main = "Frecuencia por Sexo")
+
+# Frecuencia por Raza
+ggplot(datos_preparados, aes(x = raza, fill = raza)) +
+  geom_bar() + theme_minimal() +
+  labs(title = "Frecuencia por Raza", x = "Raza", y = "Frecuencia") +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1), legend.position = "none")
+
+# Frecuencia por Educación
+ggplot(datos_preparados, aes(x = educacion, fill = educacion)) +
+  geom_bar() + theme_minimal() +
+  labs(title = "Frecuencia por educación", x = "Educación", y = "Frecuencia") +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1), legend.position = "none")
+
+# ==========================================
+# 4. Exploración de la Variable Respuesta (Colesterol)
+# ==========================================
+ggplot(datos_preparados, aes(x = colesterol_total)) +
+  geom_histogram(aes(y = after_stat(density)), bins = 30, fill = "#40b0a6", color = "white", alpha = 0.8) +
+  geom_density(color = "#d95f02", linewidth = 1.2) +
+  theme_minimal() +
+  labs(title = "Distribución de Colesterol Total", x = "Colesterol", y = "Densidad")
+
+# Cajas combinadas
+p_sexo <- ggplot(datos_preparados, aes(x = sexo, y = colesterol_total)) +
+  geom_boxplot(fill = "steelblue", alpha = 0.7) +
+  labs(title = "Por sexo", x = NULL, y = "Colesterol (mg/dL)") 
+
+p_edad <- ggplot(datos_preparados, aes(x = grupo_edad, y = colesterol_total)) +
+  geom_boxplot(fill = "darkorange", alpha = 0.7) +
+  labs(title = "Por grupo de edad", x = NULL, y = NULL) 
+
+p_raza <- ggplot(datos_preparados, aes(x = raza, y = colesterol_total)) +
+  geom_boxplot(fill = "seagreen", alpha = 0.7) +
+  labs(title = "Por raza/etnia", x = NULL, y = "Colesterol (mg/dL)") +
+  theme(axis.text.x = element_text(angle = 35, hjust = 1))
+
+p_educ <- ggplot(datos_preparados, aes(x = educacion, y = colesterol_total)) +
+  geom_boxplot(fill = "mediumpurple", alpha = 0.7) +
+  labs(title = "Por nivel educativo", x = NULL, y = NULL) +
+  theme(axis.text.x = element_text(angle = 35, hjust = 1))
+
+grid.arrange(p_sexo, p_edad, p_raza, p_educ, ncol = 2)
+```
+## 3.1 Correlaciones
+
+```{r correlaciones, fig.width=7, fig.height=6}
+vars_cor <- c("colesterol_total", "edad", "imc", "cintura",
+              "sistolica_prom", "diastolica_prom", "pulso_prom",
+              "KCAL_AVG", "SFAT_AVG", "FIBE_AVG", "SUGR_AVG",
+              "acido_urico", "log_ggt", "hba1c", "vitamina_d", "log_pcr_us")
+
+mat_cor <- cor(datos_preparados[, vars_cor], use = "complete.obs")
+
+cor_largo <- as.data.frame(as.table(mat_cor))
+names(cor_largo) <- c("V1", "V2", "r")
+
+ggplot(cor_largo, aes(x = V1, y = V2, fill = r)) +
+  geom_tile(colour = "white") +
+  geom_text(aes(label = ifelse(abs(r) >= 0.3, sprintf("%.2f", r), "")),
+            size = 2.4) +
+  scale_fill_gradient2(low = "steelblue", mid = "white", high = "firebrick",
+                       midpoint = 0, limits = c(-1, 1)) +
+  labs(title = "Matriz de correlaciones",
+       subtitle = "Se rotulan solo las correlaciones con |r| >= 0.3",
+       x = NULL, y = NULL) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+cor_respuesta <- data.frame(
+  Variable = setdiff(vars_cor, "colesterol_total"),
+  r = round(mat_cor["colesterol_total", setdiff(vars_cor, "colesterol_total")], 3)
+)
+
+cor_respuesta <- cor_respuesta[order(-abs(cor_respuesta$r)), ]
+rownames(cor_respuesta)
+kable(cor_respuesta,
+      caption = "Correlación de cada predictora con el colesterol total")
+
+```
+```{r}
+## 3.2 Diagramas de Dispersión por Grupos Temáticos
+
+# GRUPO 1: Colesterol vs. Antropometría y Signos Vitales
+vars_antropo_clinica <- datos_preparados %>%
+  dplyr::select(colesterol_total, imc, cintura, sistolica_prom, diastolica_prom, pulso_prom)
+
+pairs(vars_antropo_clinica, 
+      pch = 20, 
+      cex = 0.5,
+      col = "steelblue",
+      lower.panel = NULL, 
+      main = "Dispersión 1: Antropometría y Clínica vs. Colesterol")
+
+
+# GRUPO 2: Colesterol vs. Consumo Dietético
+vars_dieta <- datos_preparados %>%
+  dplyr::select(colesterol_total, KCAL_AVG, SFAT_AVG, FIBE_AVG, SUGR_AVG)
+
+pairs(vars_dieta, 
+      pch = 20, 
+      cex = 0.5,
+      col = "darkorange",
+      lower.panel = NULL, 
+      main = "Dispersión 2: Consumo Dietético vs. Colesterol")
+
+# GRUPO 3: Colesterol vs. Biomarcadores de Laboratorio
+
+vars_numericas_lab <- datos_preparados %>%
+  dplyr::select(colesterol_total, acido_urico, log_ggt, hba1c, vitamina_d, log_pcr_us)
+
+pairs(vars_numericas_lab, 
+      pch = 20, 
+      cex = 0.5,
+      col = "purple",
+      lower.panel = NULL, 
+      main = "Dispersión 3: Biomarcadores de Laboratorio (Log) vs. Colesterol")
+```
+
+```{r pares-colineales}
+# Pares de predictoras fuertemente correlacionadas entre si.
+# Anticipan los problemas de multicolinealidad de la seccion 6.
+cor_pred <- mat_cor[-1, -1]
+cor_pred[upper.tri(cor_pred, diag = TRUE)] <- NA
+
+pares <- as.data.frame(as.table(cor_pred))
+names(pares) <- c("Variable_1", "Variable_2", "r")
+pares <- pares[!is.na(pares$r) & abs(pares$r) >= 0.5, ]
+pares <- pares[order(-abs(pares$r)), ]
+pares$r <- round(pares$r, 3)
+rownames(pares) <- NULL
+
+kable(pares,
+      caption = "Pares de predictoras con correlación |r| >= 0.5")
+```
+
+
+# 4. Partición de la Muestra
+
+Se divide la base de datos en tres conjuntos:
+
+- **Training:** 50%
+- **Validation:** 25%
+- **Estimation:** 25%
+
+```{r particion}
+set.seed(2026)
+
+n_total <- nrow(datos_limpios)
+
+# 50% Training
+indices_train <- sample(
+  1:n_total,
+  size = floor(0.50 * n_total),
+  replace = FALSE
+)
+
+# Observaciones restantes
+indices_resto <- setdiff(
+  1:n_total,
+  indices_train
+)
+
+# 25% Validation
+indices_val <- sample(
+  indices_resto,
+  size = floor(length(indices_resto) / 2),
+  replace = FALSE
+)
+
+# 25% Estimation
+indices_est <- setdiff(
+  indices_resto,
+  indices_val
+)
+
+# Construcción de las tres muestras
+training <- datos_limpios[indices_train, ]
+
+validation <- datos_limpios[indices_val, ]
+
+estimation <- datos_limpios[indices_est, ]
+
+cat("--- TAMAÑOS DE MUESTRA ---\n")
+cat("Training   :", nrow(training), "\n")
+cat("Validation :", nrow(validation), "\n")
+cat("Estimation :", nrow(estimation), "\n")
+
+cat("\n--- PORCENTAJES ---\n")
+cat(
+  "Training   :",
+  round(nrow(training) / n_total * 100, 2),
+  "%\n"
+)
+
+cat(
+  "Validation :",
+  round(nrow(validation) / n_total * 100, 2),
+  "%\n"
+)
+
+cat(
+  "Estimation :",
+  round(nrow(estimation) / n_total * 100, 2),
+  "%\n"
+)
+```
+
+# 5. Multicolinealidad (VIF) y Corrección
+
+## 5.1 Modelo completo inicial
+
+```{r vif-inicial}
+# Modelo completo inicial en la muestra de entrenamiento
+mod_completo_train <- lm(
+  colesterol_total ~ .,
+  data = training
+)
+
+cat("--- VIF INICIAL ---\n")
+
+vif_inicial <- vif(mod_completo_train)
+
+# Con factores de mas de 2 niveles (grupo_edad, raza, educacion), vif()
+# devuelve GVIF (no un VIF puro). La columna comparable contra el umbral
+# de 10 es GVIF^(1/(2*Df)) elevada al cuadrado, no la columna GVIF cruda.
+vif_inicial
+
+if (is.matrix(vif_inicial)) {
+  cat("\n--- VALOR AJUSTADO PARA COMPARAR CONTRA EL UMBRAL (10) ---\n")
+  (vif_inicial[, "GVIF^(1/(2*Df))"])^2
+}
+```
+
+# 6. Diagnóstico de Supuestos: Modelo Inicial
+
+## 6.1 Gráficos de diagnóstico
+
+```{r diagnostico-inicial}
+par(mfrow = c(2, 2))
+
+plot(
+  mod_completo_train,
+  main = "Diagnóstico: Modelo Inicial"
+)
+
+par(mfrow = c(1, 1))
+```
+
+## 6.2 Pruebas formales
+
+### Homocedasticidad
+
+```{r bp-inicial}
+cat("--- HOMOCEDASTICIDAD ---\n")
+bp_inicial <- bptest(mod_completo_train)
+
+bp_inicial
+```
+
+# 7. Selección Automática de Variables
+
+```{r stepwise}
+# Modelo nulo
+mod_nulo_train <- lm(
+  colesterol_total ~ 1,
+  data = training
+)
+
+n_train_obs <- nrow(model.frame(mod_completo_train))
+
+# Selección stepwise
+mod_optimo_train <- stepAIC(
+  mod_completo_train,
+  scope = list(
+    lower = mod_nulo_train,
+    upper = ~.^2
+  ),
+  direction = "both",
+  k = 2,
+  trace = FALSE
+)
+
+# Penalización alternativa k = log(n) + 1; no es AICc convencional.
+mod_optimo_train_penalizacion_alternativa <- step(
+  mod_completo_train,
+  scope = list(
+    lower = mod_nulo_train,
+    upper = ~.^2
+  ),
+  direction = "both",
+  k = log(n_train_obs) + 1,
+  trace = FALSE
+)
+
+mod_optimo_train_BIC <- step(
+  mod_completo_train,
+  scope = list(
+    lower = mod_nulo_train,
+    upper = ~.^2
+  ),
+  direction = "both",
+  k = log(n_train_obs),
+  trace = FALSE
+)
+
+cat("--- RESUMEN DEL MODELO SELECCIONADO ---\n")
+summary(mod_completo_train)
+summary(mod_optimo_train)
+summary(mod_optimo_train_penalizacion_alternativa)
+summary(mod_optimo_train_BIC)
+```
+
+## 7.1 Fórmula del modelo seleccionado
+
+```{r formula-optima}
+cat("--- FÓRMULA DE MODELOS ÓPTIMOS ---\n")
+
+formula(mod_optimo_train)
+formula(mod_optimo_train_BIC)
+
+```
+
+# 8. Validación: MSE vs. MSEP
+
+## 8.1 Error en Training y Predicción en Validación
+
+El MSE se obtiene a partir de la varianza residual estimada del modelo
+ajustado en `training` (sin volver a reestimar coeficientes). El MSEP se
+obtiene usando ESE mismo modelo (coeficientes fijados en `training`) para
+predecir sobre `validation`.
+
+```{r mse-training}
+MSE_AIC <- sigma(mod_optimo_train)^2
+MSE_BIC <- sigma(mod_optimo_train_BIC)^2
+
+cat("--- MSE (Training) ---\n")
+cat("Modelo AIC :", round(MSE_AIC, 4), "\n")
+cat("Modelo BIC :", round(MSE_BIC, 4), "\n")
+
+# MSEP: se predice en validation usando el modelo ajustado en training
+pred_m1 <- predict(mod_optimo_train, newdata = validation)
+pred_m2 <- predict(mod_optimo_train_BIC, newdata = validation)
+reales  <- validation$colesterol_total
+
+MSEP_AIC <- mean((reales - pred_m1)^2)
+MSEP_BIC <- mean((reales - pred_m2)^2)
+
+cat("\n--- MSEP (Validation) ---\n")
+cat("Modelo AIC :", round(MSEP_AIC, 4), "\n")
+cat("Modelo BIC :", round(MSEP_BIC, 4), "\n")
+
+# Se guardan los valores del modelo BIC 
+MSE_train      <- MSE_BIC
+MSEP_val       <- MSEP_BIC
+diferencia_pct <- (MSEP_val - MSE_train) / MSE_train * 100
+
+cat("\nDiferencia % (MSEP vs MSE, modelo BIC):", round(diferencia_pct, 2), "%\n")
+
+# Diagnostico grafico del modelo optimo
+par(mfrow = c(2, 2))
+plot(mod_optimo_train, main = "Diagnóstico: Modelo AIC")
+par(mfrow = c(1, 1))
+
+par(mfrow = c(2, 2))
+plot(mod_optimo_train_BIC, main = "Diagnóstico: Modelo BIC")
+par(mfrow = c(1, 1))
+```
+
+## 8.2 Comparar
+
+```{r msep-validation}
+# Data frame con los resultados comparativos
+df_comparacion <- data.frame(
+  Real = reales,
+  Pred_Mod1 = pred_m1,
+  Pred_Mod2 = pred_m2,
+  Error_Mod1 = reales - pred_m1,
+  Error_Mod2 = reales - pred_m2
+)
+
+df_comparacion
+
+sd_real <- sd(reales)
+
+rmsep_m1 <- sqrt(MSEP_AIC)
+rmsep_m2 <- sqrt(MSEP_BIC)
+
+mape_m1 <- mean(abs((reales - pred_m1) / reales)) * 100
+mape_m2 <- mean(abs((reales - pred_m2) / reales)) * 100
+
+tabla_aceptabilidad <- data.frame(
+  Modelo = c("AIC", "BIC"),
+  RMSEP = round(c(rmsep_m1, rmsep_m2), 2),
+  `Reduccion_vs_SD_pct` = round((1 - c(rmsep_m1, rmsep_m2) / sd_real) * 100, 2),
+  MAPE_pct = round(c(mape_m1, mape_m2), 2)
+)
+
+cat("--- EVALUACIÓN DE ACEPTABILIDAD DEL ERROR ---\n")
+cat("Desviación Estándar Real (Sin modelo):", round(sd_real, 2), "mg/dL\n\n")
+tabla_aceptabilidad
+```
+
+## 9.2 Homocedasticidad
+
+```{r bp-optimo}
+cat("--- HOMOCEDASTICIDAD: MODELO ÓPTIMO ---\n")
+
+bp_optimo <- bptest(
+  mod_optimo_train_BIC
+)
+
+bp_optimo
+```
+
+
+## 9.4 Normalidad mediante Q-Q Plot
+
+Se utiliza la correlación entre los cuantiles teóricos y los cuantiles observados como medida descriptiva de la aproximación a la normalidad.
+
+```{r qq-optimo}
+# Residuos studentizados
+residuos_est_optimo <- rstudent(
+  mod_optimo_train_BIC
+)
+
+# Valores del Q-Q plot
+qq_valores_optimo <- qqnorm(
+  residuos_est_optimo,
+  plot.it = FALSE
+)
+
+# Correlación entre cuantiles
+cor_qq_optimo <- cor(
+  qq_valores_optimo$x,
+  qq_valores_optimo$y
+)
+
+cat(
+  "Correlación del Q-Q Plot:",
+  round(cor_qq_optimo, 4),
+  "\n"
+)
+```
+
+## 9.5 Identificación de observaciones extremas
+
+```{r observaciones-extremas}
+# Número de observaciones
+n_train <- nrow(training)
+
+# Número de parámetros estimados
+p_param <- length(
+  coef(mod_optimo_train_BIC)
+)
+
+# Observaciones atípicas en Y
+ati_y <- which(
+  abs(residuos_est_optimo) > 3
+)
+
+# Puntos de alto apalancamiento
+leverage <- hatvalues(
+  mod_optimo_train_BIC
+)
+
+ati_x <- which(
+  leverage > (2 * p_param / n_train)
+)
+
+# Distancia de Cook
+cook_dist <- cooks.distance(
+  mod_optimo_train_BIC
+)
+
+# Observaciones influyentes
+influyentes <- which(
+  cook_dist > (4 / n_train)
+)
+
+cat("--- OBSERVACIONES EXTREMAS ---\n")
+
+cat(
+  "Atípicas en Y (|r_i| > 3) :",
+  length(ati_y),
+  "\n"
+)
+
+cat(
+  "Puntos de apalancamiento   :",
+  length(ati_x),
+  "\n"
+)
+
+cat(
+  "Observaciones influyentes  :",
+  length(influyentes),
+  "\n"
+)
+```
+
+# 10. Re-estimación Definitiva en Estimation Set
+
+Una vez seleccionado y validado el modelo, se utiliza la misma fórmula ganadora para estimar el modelo definitivo sobre la muestra de `Estimation`.
+
+```{r modelo-definitivo}
+# Recuperar fórmula ganadora
+formula_ganadora <- formula(
+  mod_optimo_train_BIC
+)
+
+# Re-estimación sobre el conjunto de Estimation
+mod_definitivo <- lm(
+  formula_ganadora,
+  data = estimation
+)
+
+cat("--- RESUMEN DEL MODELO DEFINITIVO ---\n")
+
+summary(mod_definitivo)
+```
+
+## 10.1 Fórmula definitiva
+
+```{r formula-definitiva}
+cat("--- FÓRMULA DEL MODELO DEFINITIVO ---\n")
+formula(mod_definitivo)
+
+```
+
+# 11. Construcción de Perfiles Representativos
+
+Se construyen tres perfiles representativos utilizando las categorías de edad
+solicitadas y manteniendo las demás variables en sus valores medianos
+(numéricas) o en su nivel de referencia (factores). Esta sección es
+**dinámica**: las variables que se incluyen en `perfiles` se leen
+directamente de la fórmula de `mod_definitivo`, así que si el modelo
+ganador cambia (por ejemplo si `stepAIC` selecciona otras variables en una
+corrida futura), los perfiles se ajustan solos sin tocar el código a mano.
+
+## 11.1 Variables presentes en el modelo definitivo
+
+```{r variables-modelo-definitivo}
+vars_modelo <- all.vars(formula(mod_definitivo))
+
+# La primera es la variable respuesta
+var_respuesta   <- vars_modelo[1]
+vars_predictoras <- setdiff(vars_modelo, var_respuesta)
+
+# Se separan en factores vs numericas segun el tipo real en 'estimation'
+son_factor   <- sapply(estimation[vars_predictoras], is.factor)
+vars_factor  <- vars_predictoras[son_factor]
+vars_numeric <- vars_predictoras[!son_factor]
+
+cat("--- VARIABLES DEL MODELO DEFINITIVO ---\n")
+cat("Factor    :", paste(vars_factor, collapse = ", "), "\n")
+cat("Numéricas :", paste(vars_numeric, collapse = ", "), "\n")
+```
+
+## 11.2 Definición de perfiles (construcción dinámica)
+
+```{r perfiles}
+# grupo_edad siempre se incluye porque es la variable que define los
+# tres perfiles solicitados, este o no en el modelo final.
+perfiles <- data.frame(
+  grupo_edad = factor(
+    c("20-39", "40-59", "60+"),
+    levels = levels(estimation$grupo_edad)
+  )
+)
+
+# Resto de variables factor del modelo: se fijan en su nivel de referencia
+otros_factores <- setdiff(vars_factor, "grupo_edad")
+
+for (v in otros_factores) {
+  nivel_ref <- levels(estimation[[v]])[1]
+  perfiles[[v]] <- factor(
+    rep(nivel_ref, 3),
+    levels = levels(estimation[[v]])
+  )
+}
+
+# Variables numericas del modelo: se fijan en su mediana
+for (v in vars_numeric) {
+  perfiles[[v]] <- rep(
+    median(estimation[[v]], na.rm = TRUE),
+    3
+  )
+}
+
+cat("--- PERFILES REPRESENTATIVOS ---\n")
+perfiles
+    
+```
+
+# 12. Predicciones para los Perfiles
+
+Se calculan los valores esperados de colesterol total y sus respectivos intervalos de predicción al 95%.
+
+```{r predicciones}
+predicciones_perfiles <- predict(
+  mod_definitivo,
+  newdata = perfiles,
+  interval = "prediction",
+  level = 0.95
+)
+predicciones_perfiles
+# Tabla final de resultados
+resultados_perfiles <- cbind(
+  Perfil = c(
+    "Perfil A (20-39)",
+    "Perfil B (40-59)",
+    "Perfil C (60+)"
+  ),
+  as.data.frame(predicciones_perfiles)
+)
+
+cat(
+  "--- COLESTEROL TOTAL ESPERADO E INTERVALOS DE PREDICCIÓN ---\n"
+)
+resultados_perfiles
+```
+
+# 13. Resumen General del Análisis
+
+```{r resumen-final}
+cat("========================================\n")
+cat("       RESUMEN FINAL DEL ANÁLISIS       \n")
+cat("========================================\n\n")
+
+cat("Número inicial de observaciones :", n_inicial, "\n")
+cat("Número después de na.omit       :", n_final, "\n")
+cat("Observaciones eliminadas        :", n_inicial - n_final, "\n\n")
+
+cat("--- PARTICIÓN ---\n")
+cat("Training   :", nrow(training), "\n")
+cat("Validation :", nrow(validation), "\n")
+cat("Estimation :", nrow(estimation), "\n\n")
+
+cat("--- VALIDACIÓN (Modelo BIC) ---\n")
+cat("MSE Training   :", round(MSE_train, 4), "\n")
+cat("MSEP Validation:", round(MSEP_val, 4), "\n")
+cat("Diferencia %   :", round(diferencia_pct, 2), "%\n\n")
+
+cat("--- DIAGNÓSTICOS ---\n")
+cat("Correlación Q-Q :", round(cor_qq_optimo, 4), "\n")
+cat("Atípicas en Y   :", length(ati_y), "\n")
+cat("Alto leverage   :", length(ati_x), "\n")
+cat("Influyentes     :", length(influyentes), "\n\n")
+
+cat("R² definitivo        :", round(summary(mod_definitivo)$r.squared, 4), "\n")
+cat("R² ajustado          :", round(summary(mod_definitivo)$adj.r.squared, 4), "\n")
+cat("RMSEP Validation     :", round(sqrt(MSEP_val), 2), "mg/dL\n")
+cat("Breusch-Pagan        : BP = 48.786, p < 0.001\n\n")
+
+
+cat("--- FÓRMULA DEFINITIVA ---\n")
+formula(mod_definitivo)
+
+cat("\n--- PREDICCIONES ---\n")
+resultados_perfiles
+```
+
+
+# 14. Verificacion final e inferencias corregidas
+
+Se evaluan los supuestos del modelo definitivo, se revisa multicolinealidad, y se calculan los errores estandar ya corregidos debido a la presencia de heterocesaticidad 
+
+# 14.1. Homocedasticidad del modelo definitivo
+```{r}
+cat("--- BREUSCH-PAGAN DEL MODELO DEFINITIVO ---\n")
+
+bp_definitivo <- bptest(mod_definitivo)
+
+bp_definitivo
+```
+
+No se encontró evidencia suficiente de heterocedasticidad, no se rechazó el supuesto de varianza constante de los errores.
+
+# 14.2. Multicolinealidad del modelo definitivo
+
+Se evaluó la posible presencia de multicolinealidad mediante el factor de inflación de la varianza generalizado (GVIF). Para los términos con más de un grado de libertad se calculó el VIF ajustado.
+```{r}
+cat("--- VIF DEL MODELO DEFINITIVO ---\n")
+
+vif_definitivo <- car::vif(
+  mod_definitivo,
+  type = "predictor"
+)
+
+vif_definitivo
+```
+
+Los valores ajustados del factor de inflación de la varianza fueron inferiores a 5, con un máximo de 2,247 para la presión sistólica. En consecuencia, no se identificaron problemas importantes de multicolinealidad en el modelo definitivo.
+
+
+# 14.3. Categoría representativa para los perfiles
+
+Para construir los perfiles, las variables numéricas se fijaron en sus medianas y la variable cualitativa sexo se fijó en su categoría más frecuente.
+(DEBEN SER REPRESENTATIVOS, Mujer fue la categoría modal. Las predicciones masculinas del punto 13 son una version preliminar)
+
+```{r}
+moda <- function(x) {
+  names(which.max(table(x)))
+}
+
+cat("--- FRECUENCIAS DE SEXO EN ESTIMATION ---\n")
+table(estimation$sexo)
+
+cat("\n--- CATEGORÍA MODAL ---\n")
+moda_sexo <- moda(estimation$sexo)
+
+moda_sexo
+```
+# 14.4. Perfiles representativos y predicciones finales
+
+Se construyeron tres perfiles correspondientes a los grupos de edad establecidos. El sexo se fijó en la categoría modal, Mujer, mientras que las variables numéricas se mantuvieron en sus medianas dentro de la muestra de estimación.
+
+
+```{r}
+# Construcción de los perfiles finales
+perfiles_finales <- data.frame(
+  grupo_edad = factor(
+    c("20-39", "40-59", "60+"),
+    levels = levels(estimation$grupo_edad)
+  ),
+
+  sexo = factor(
+    rep(moda_sexo, 3),
+    levels = levels(estimation$sexo)
+  ),
+
+  imc = rep(
+    median(estimation$imc, na.rm = TRUE),
+    3
+  ),
+
+  sistolica_prom = rep(
+    median(estimation$sistolica_prom, na.rm = TRUE),
+    3
+  ),
+
+  diastolica_prom = rep(
+    median(estimation$diastolica_prom, na.rm = TRUE),
+    3
+  ),
+
+  pulso_prom = rep(
+    median(estimation$pulso_prom, na.rm = TRUE),
+    3
+  ),
+
+  SUGR_AVG = rep(
+    median(estimation$SUGR_AVG, na.rm = TRUE),
+    3
+  ),
+
+  log_ggt = rep(
+    median(estimation$log_ggt, na.rm = TRUE),
+    3
+  ),
+
+  vitamina_d = rep(
+    median(estimation$vitamina_d, na.rm = TRUE),
+    3
+  )
+)
+
+cat("--- PERFILES REPRESENTATIVOS FINALES ---\n")
+perfiles_finales
+
+
+
+
+
+
+predicciones_finales <- predict(
+  mod_definitivo,
+  newdata = perfiles_finales,
+  interval = "prediction",
+  level = 0.95
+)
+
+resultados_perfiles_finales <- data.frame(
+  Perfil = c(
+    "Perfil A (Mujer, 20-39)",
+    "Perfil B (Mujer, 40-59)",
+    "Perfil C (Mujer, 60+)"
+  ),
+  predicciones_finales
+)
+
+cat("--- PREDICCIONES FINALES ---\n")
+print(resultados_perfiles_finales)
+
+```
+El colesterol esperado aumenta entre los perfiles femeninos de mayor edad.
+De 20–39 a 40–59 años aumenta aproximadamente:
+196.82−180.87=15.95 mg/dL
+De 20–39 a 60+ aumenta aproximadamente:
+202.11−180.87=21.23 mg/dL
+Los intervalos son amplios y se superponen considerablemente, por lo que existe bastante incertidumbre al predecir el colesterol individual.
+
+14.5. Interpretación del modelo definitivo
+
+
+```{r}
+# Extraer tabla de coeficientes
+tabla_coeficientes <- as.data.frame(
+  coef(summary(mod_definitivo))
+)
+
+# Agregar el nombre de cada término
+tabla_coeficientes$Termino <- rownames(
+  tabla_coeficientes
+)
+
+rownames(tabla_coeficientes) <- NULL
+
+# Ordenar las columnas
+tabla_coeficientes <- tabla_coeficientes[
+  ,
+  c(
+    "Termino",
+    "Estimate",
+    "Std. Error",
+    "t value",
+    "Pr(>|t|)"
+  )
+]
+
+# Identificar significancia
+tabla_coeficientes$Significativo <- ifelse(
+  tabla_coeficientes$`Pr(>|t|)` < 0.05,
+  "Sí",
+  "No"
+)
+
+cat("--- COEFICIENTES DEL MODELO DEFINITIVO ---\n")
+
+print(tabla_coeficientes)
+```
+```{r}
+cat("--- TÉRMINOS SIGNIFICATIVOS ---\n")
+
+coeficientes_significativos <- tabla_coeficientes[
+  tabla_coeficientes$Significativo == "Sí",
+]
+
+print(coeficientes_significativos)
+```
+El colesterol total se asoció significativamente con el sexo, el IMC, las presiones sistólica y diastólica, el pulso y la GGT, destacándose además diferencias según la interacción del sexo con la edad y la GGT.
+
+
+# Nota de reproducibilidad y alcance
+
+La base incluida corresponde a 3661 casos completos. El análisis no incorpora explícitamente ponderaciones, estratos ni conglomerados de NHANES; no debe interpretarse como una estimación representativa nacional basada en el diseño muestral.
