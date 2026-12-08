@@ -1,4 +1,3 @@
-
 # Factors Associated with Total Cholesterol in U.S. Adults
 
 ## Multiple Linear Regression Analysis | NHANES 2021–2023
