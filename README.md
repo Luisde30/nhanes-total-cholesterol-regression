@@ -130,7 +130,7 @@ specification.
 | [Processed Dataset](data/base_modelo.csv) | Analytical dataset |
 | [Data Documentation](data/README.md) | Dataset description and source |
 | [R Dependencies](R/requirements.R) | Required R packages |
-- [Interactive Presentation (HTML)](https://luisde30.github.io/nhanes-total-cholesterol-regression/presentation/slides.html)
+| [Interactive Presentation (HTML)](https://luisde30.github.io/nhanes-total-cholesterol-regression/presentation/slides.html) |
 
 ## 10. Repository Structure
 
